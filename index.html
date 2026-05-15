@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Strike Battle Online</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        :root {
+            --primary: #6366f1;
+            --strike: #ef4444;
+            --ball: #3b82f6;
+            --bg: #f8fafc;
+            --enemy: #f59e0b;
+        }
+
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); display: flex; justify-content: center; padding: 20px; margin: 0; }
+        .app-container { background: white; padding: 24px; border-radius: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.05); width: 100%; max-width: 450px; text-align: center; }
+        
+        .status-badge { padding: 5px 10px; border-radius: 10px; font-size: 0.8rem; margin-bottom: 15px; display: inline-block; }
+        .online { background: #dcfce7; color: #166534; }
+        .offline { background: #fee2e2; color: #991b1b; }
+
+        .connection-area { background: #f1f5f9; padding: 15px; border-radius: 12px; margin-bottom: 20px; font-size: 0.9rem; }
+        .my-id { font-weight: bold; color: var(--primary); cursor: pointer; text-decoration: underline; }
+
+        /* 数字設定エリア */
+        .setup-area { background: #eef2ff; padding: 15px; border-radius: 12px; margin-bottom: 20px; }
+
+        .turn-indicator { font-size: 1.2rem; font-weight: bold; margin: 10px 0; padding: 10px; border-radius: 10px; }
+        .your-turn { background: var(--primary); color: white; }
+        .enemy-turn { background: #e2e8f0; color: #64748b; }
+
+        .answer-box { background: #fef3c7; border: 1px solid #f59e0b; padding: 10px; border-radius: 10px; margin-bottom: 15px; font-size: 0.9rem; }
+
+        .input-group { display: flex; gap: 10px; margin-bottom: 10px; }
+        input[type="text"] { flex: 1; padding: 12px; font-size: 1.5rem; letter-spacing: 0.3rem; text-align: center; border: 2px solid #e2e8f0; border-radius: 12px; outline: none; }
+        button { padding: 12px 24px; font-weight: bold; background: var(--primary); color: white; border: none; border-radius: 12px; cursor: pointer; transition: 0.2s; }
+        button:disabled { background: #cbd5e1; cursor: not-allowed; }
+
+        .force-btn { background: #64748b; font-size: 0.7rem; padding: 8px 12px; margin-top: 5px; width: 100%; }
+
+        .log { max-height: 200px; overflow-y: auto; border-top: 2px solid #f1f5f9; margin-top: 10px; }
+        .log-item { display: flex; justify-content: space-between; align-items: center; padding: 8px; border-bottom: 1px solid #f1f5f9; font-size: 0.9rem; }
+        .badge { padding: 4px 8px; border-radius: 6px; color: white; font-size: 0.7rem; font-weight: bold; margin-left: 5px; }
+        .bg-strike { background: var(--strike); }
+        .bg-ball { background: var(--ball); }
+        .tag { font-size: 0.6rem; padding: 2px 5px; border-radius: 4px; margin-right: 5px; color: white; }
+        .tag-me { background: var(--primary); }
+        .tag-enemy { background: var(--enemy); }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <h2>Strike Battle Online</h2>
+    
+    <div id="connectionArea" class="connection-area">
+        <p>Your ID: <span id="myId" class="my-id">読み込み中...</span></p>
+        <div style="display: flex; gap:5px; margin-top:10px;">
+            <input type="text" id="peerIdInput" placeholder="相手のIDを入力" style="font-size: 0.9rem; letter-spacing: 0;">
+            <button onclick="connectToPeer()" id="connectBtn" style="padding: 8px 15px;">接続</button>
+        </div>
+    </div>
+
+    <div id="status" class="status-badge offline">未接続</div>
+
+    <!-- 数字設定フェーズ -->
+    <div id="setupArea" class="setup-area" style="display:none;">
+        <p><strong>自分の数字（4桁）を決めてください</strong></p>
+        <div class="input-group">
+            <input type="text" id="setMyNumberInput" inputmode="numeric" placeholder="重複なし4桁" maxlength="4">
+            <button onclick="confirmMyNumber()">決定</button>
+        </div>
+        <p id="setupStatus" style="font-size: 0.8rem; color: #666;">相手の準備を待っています...</p>
+    </div>
+
+    <!-- ゲーム本編 -->
+    <div id="gameArea" style="display:none;">
+        <div class="answer-box">
+            Your number: <strong id="myAnswerDisplay" style="font-size: 1.2rem; letter-spacing: 2px;">----</strong>
+        </div>
+
+        <div id="turnBox" class="turn-indicator">wait...</div>
+
+        <div class="input-group">
+            <input type="text" id="guessInput" inputmode="numeric" placeholder="????" maxlength="4">
+            <button onclick="makeGuess()" id="guessBtn">go!</button>
+        </div>
+
+        <button id="forceTurnBtn" class="force-btn" onclick="forceMyTurn()">
+            お互い「相手のターン」で進まない場合はここを押す
+        </button>
+
+        <div class="log" id="gameLog"></div>
+    </div>
+</div>
+
+<script>
+    let peer;
+    let conn;
+    let myAnswer = [];
+    let isMyTurn = false;
+    let enemyReady = false;
+    let iAmReady = false;
+    const digitLength = 4;
+
+    function initPeer() {
+        peer = new Peer();
+        peer.on('open', (id) => { document.getElementById('myId').innerText = id; });
+        peer.on('connection', (c) => {
+            if (conn) return;
+            conn = c;
+            setupChat(false); // 接続を受けた側
+            alert("対戦相手が接続しました！自分の数字を決めてください。");
+        });
+        
+        document.getElementById('myId').onclick = () => {
+            navigator.clipboard.writeText(document.getElementById('myId').innerText);
+            alert("IDをコピー済み");
+        };
+    }
+
+    function connectToPeer() {
+        const remoteId = document.getElementById('peerIdInput').value;
+        if (!remoteId) return;
+        conn = peer.connect(remoteId);
+        setupChat(true); // 接続を仕掛けた側
+    }
+
+    function setupChat(isGuest) {
+        conn.on('open', () => {
+            document.getElementById('status').innerText = "接続済み";
+            document.getElementById('status').className = "status-badge online";
+            document.getElementById('connectionArea').style.display = "none";
+            document.getElementById('setupArea').style.display = "block";
+            
+            // ターン決め
+            isMyTurn = !isGuest; 
+        });
+
+        conn.on('data', (data) => {
+            if (data.type === 'ready') {
+                enemyReady = true;
+                checkStartGame();
+            } else if (data.type === 'guess') {
+                handleEnemyGuess(data.val);
+            } else if (data.type === 'result') {
+                handleResult(data);
+            }
+        });
+
+        // 【機能追加】切断検知
+        conn.on('close', () => {
+            alert("対戦相手との接続が切れました。");
+            location.reload();
+        });
+        
+        peer.on('disconnected', () => {
+            alert("ネットワーク接続が切れました。");
+            location.reload();
+        });
+    }
+
+    // 自分の数字を決定する
+    function confirmMyNumber() {
+        const input = document.getElementById('setMyNumberInput');
+        const val = input.value;
+
+        // バリデーション：4桁かつ重複なし
+        if (val.length !== digitLength || new Set(val.split('')).size !== digitLength) {
+            alert("重複のない4桁の数字を入力してください");
+            return;
+        }
+
+        myAnswer = val.split('').map(Number);
+        document.getElementById('myAnswerDisplay').innerText = val;
+        iAmReady = true;
+        
+        // 相手に準備完了を通知
+        conn.send({ type: 'ready' });
+        
+        document.getElementById('setMyNumberInput').disabled = true;
+        document.getElementById('setupStatus').innerText = "自分の準備完了！相手を待っています...";
+        
+        checkStartGame();
+    }
+
+    // 両者の準備ができたらゲーム開始
+    function checkStartGame() {
+        if (iAmReady && enemyReady) {
+            document.getElementById('setupArea').style.display = "none";
+            document.getElementById('gameArea').style.display = "block";
+            updateTurnUI();
+        }
+    }
+
+    function updateTurnUI() {
+        const box = document.getElementById('turnBox');
+        const btn = document.getElementById('guessBtn');
+        if (isMyTurn) {
+            box.innerText = "your turn";
+            box.className = "turn-indicator your-turn";
+            btn.disabled = false;
+        } else {
+            box.innerText = "partner’s turn";
+            box.className = "turn-indicator enemy-turn";
+            btn.disabled = true;
+        }
+    }
+
+    function forceMyTurn() {
+        isMyTurn = true;
+        updateTurnUI();
+        document.getElementById('forceTurnBtn').style.display = 'none';
+    }
+
+    function makeGuess() {
+        const input = document.getElementById('guessInput');
+        const val = input.value;
+        if (val.length !== digitLength) {
+            alert(digitLength + "桁入力してください");
+            return;
+        }
+
+        conn.send({ type: 'guess', val: val });
+        isMyTurn = false;
+        updateTurnUI();
+        input.value = "";
+    }
+
+    function handleEnemyGuess(enemyVal) {
+        const guess = enemyVal.split('').map(Number);
+        let s = 0, b = 0;
+        
+        // 判定
+        for (let i = 0; i < digitLength; i++) {
+            if (guess[i] === myAnswer[i]) s++;
+            else if (myAnswer.includes(guess[i])) b++;
+        }
+
+        displayLog(enemyVal, s, b, false);
+        conn.send({ type: 'result', val: enemyVal, s: s, b: b });
+
+        if (s === digitLength) {
+            setTimeout(() => {
+                alert("You lose！ 正解は " + myAnswer.join('') + " でした。");
+                location.reload();
+            }, 500);
+        } else {
+            isMyTurn = true;
+            updateTurnUI();
+        }
+    }
+
+    function handleResult(data) {
+        displayLog(data.val, data.s, data.b, true);
+        if (data.s === digitLength) {
+            setTimeout(() => {
+                alert("You win！！");
+                location.reload();
+            }, 500);
+        }
+    }
+
+    function displayLog(guess, s, b, isMe) {
+        const log = document.getElementById('gameLog');
+        const item = document.createElement('div');
+        item.className = 'log-item';
+        const tag = isMe ? '<span class="tag tag-me">YOU</span>' : '<span class="tag tag-enemy">ENEMY</span>';
+        item.innerHTML = `
+            <div>${tag}<strong>${guess}</strong></div>
+            <div><span class="badge bg-strike">${s} S</span><span class="badge bg-ball">${b} B</span></div>
+        `;
+        log.prepend(item);
+    }
+
+    initPeer();
+</script>
+
+</body>
+</html>
